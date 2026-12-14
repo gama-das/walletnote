@@ -129,7 +129,7 @@
   <h1>👛 WalletNote</h1>
   <p>わたしのお金と、おうちのお金</p>
 </header>
-<div class="proto-banner">試作版 v14 です</div>
+<div class="proto-banner">試作版 v16 です</div>
 <main>
   <div class="space-tabs" id="spaceTabs"></div>
 
@@ -282,7 +282,7 @@
       <button class="data-btn danger" id="delAllBtn">🗑 全データを消す</button>
     </div>
   </section>
-  <footer>WalletNote 試作版 v14 ／ データはこのブラウザの中だけに保存されます</footer>
+  <footer>WalletNote 試作版 v16 ／ データはこのブラウザの中だけに保存されます</footer>
 </main>
 <nav class="tabbar" id="tabBar"></nav>
 <script>
@@ -357,7 +357,14 @@ function loadStore() {
     return migrateStore(obj);
   } catch (e) { return defaultStore(); }
 }
-function saveStore() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) {} }
+var saveErrorShown = false;
+function saveStore() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(S)); saveErrorShown = false; return true; }
+  catch (e) {
+    if (!saveErrorShown) { saveErrorShown = true; alert('保存できませんでした。ブラウザの保存容量がいっぱいの可能性があります。この記録は閉じると消えてしまうので、メモに残して、みゅうに教えてください。'); }
+    return false;
+  }
+}
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -531,6 +538,26 @@ function addTemplate(space, tpl) {
   saveStore();
   return t;
 }
+/* テンプレの上書き保存（自分以外のテンプレと完全一致したら null） */
+function updateTemplate(space, id, tpl) {
+  var sp = spaceData(space);
+  var t = null;
+  sp.templates.forEach(function (x) { if (x.id === id) t = x; });
+  if (!t) return null;
+  var next = {
+    amount: Math.round(Number(tpl.amount) || 0),
+    category: tpl.category || '', payment: tpl.payment || '',
+    store: tpl.store || '', item: tpl.item || '', memo: tpl.memo || ''
+  };
+  var dup = sp.templates.some(function (x) {
+    return x.id !== id && x.amount === next.amount && x.category === next.category && x.payment === next.payment &&
+      x.store === next.store && x.item === next.item && x.memo === next.memo;
+  });
+  if (dup) return null;
+  Object.assign(t, next);
+  saveStore();
+  return t;
+}
 function deleteTemplate(space, id) {
   var sp = spaceData(space);
   sp.templates = sp.templates.filter(function (t) { return t.id !== id; });
@@ -609,7 +636,7 @@ function deleteStore(name) {
 }
 
 function exportData() {
-  return { app: 'WalletNote', version: 14, exportedAt: new Date().toISOString(), data: S };
+  return { app: 'WalletNote', version: 16, exportedAt: new Date().toISOString(), data: S };
 }
 function importBackup(obj) {
   if (!obj || obj.app !== 'WalletNote' || !obj.data || !obj.data.spaces) return false;
@@ -706,6 +733,7 @@ var ui = {
   selChgTo: null,
   selChgFrom: '',
   editingId: null,
+  editingTemplateId: null,
   bdTab: 'category',
   bdOpen: null,
   calOffset: 0,
@@ -1271,8 +1299,11 @@ function renderSettings() {
   $('setSpaceName4').textContent = SPACE_LABEL[ui.space];
   $('tplSetList').innerHTML = sp.templates.length ? sp.templates.map(function (t, i) {
     var sub = yen(t.amount) + (t.store ? ' ／ ' + esc(t.store) : '') + (t.category ? ' ／ ' + esc(t.category) : '') + (t.payment ? ' ／ ' + esc(t.payment) : '');
-    return '<div class="drag-row"><span class="grip" data-grip-tpl="' + i + '">⠿</span><span class="drag-name">' + esc(templateLabel(t)) + ' <span class="tpl-sub2">' + sub + '</span></span><button class="mini-btn" data-tpl-del="' + t.id + '">削除</button></div>';
+    return '<div class="drag-row"><span class="grip" data-grip-tpl="' + i + '">⠿</span><span class="drag-name">' + esc(templateLabel(t)) + ' <span class="tpl-sub2">' + sub + '</span></span><button class="mini-btn" data-tpl-edit="' + t.id + '">編集</button><button class="mini-btn" data-tpl-del="' + t.id + '">削除</button></div>';
   }).join('') : '<div class="empty-note">まだテンプレがありません</div>';
+  Array.prototype.forEach.call($('tplSetList').querySelectorAll('[data-tpl-edit]'), function (b) {
+    b.addEventListener('click', function () { startTemplateEdit(b.getAttribute('data-tpl-edit')); });
+  });
   Array.prototype.forEach.call($('tplSetList').querySelectorAll('[data-tpl-del]'), function (b) {
     b.addEventListener('click', function () {
       if (!confirm('このテンプレを消しますか？')) return;
@@ -1296,6 +1327,7 @@ function startEdit(id) {
   spaceData(ui.space).records.forEach(function (r) { if (r.id === id) rec = r; });
   if (!rec) return;
   if (rec.type === 'adjust') { alert('残高調整の記録は編集できないよ。消してから調整し直してね'); return; }
+  endTemplateEdit();
   ui.editingId = id;
   ui.formType = rec.type;
   $('fDate').value = rec.date;
@@ -1317,9 +1349,38 @@ function startEdit(id) {
 }
 function cancelEdit() {
   ui.editingId = null;
+  endTemplateEdit();
   $('formTitle').textContent = '記録する';
   $('fSave').textContent = '記録する';
   $('fCancel').style.display = 'none';
+}
+/* テンプレ編集モードを抜ける */
+function endTemplateEdit() {
+  ui.editingTemplateId = null;
+  $('fTplSave').textContent = '⭐ この内容をテンプレに保存';
+}
+/* テンプレを記録フォームに呼び出して編集する */
+function startTemplateEdit(id) {
+  var t = null;
+  spaceData(ui.space).templates.forEach(function (x) { if (x.id === id) t = x; });
+  if (!t) return;
+  ui.editingId = null;
+  ui.editingTemplateId = id;
+  ui.formType = 'expense';
+  $('fDate').value = todayStr();
+  $('fAmount').value = t.amount;
+  ui.selCategory = t.category || null;
+  ui.selPayment = t.payment || null;
+  ui.selStore = t.store || '';
+  $('fItem').value = t.item || '';
+  $('fMemo').value = t.memo || '';
+  $('formTitle').textContent = 'テンプレを編集する';
+  $('fSave').textContent = '記録する';
+  $('fTplSave').textContent = '⭐ テンプレを上書き保存';
+  $('fCancel').style.display = '';
+  switchTab('record');
+  renderForm();
+  $('formTitle').scrollIntoView();
 }
 function onSave() {
   var amount = Math.round(Number($('fAmount').value) || 0);
@@ -1351,6 +1412,7 @@ function onSave() {
   $('fAmount').value = ''; $('fItem').value = ''; $('fMemo').value = '';
   /* 登録後はカテゴリ・支払方法・お店を未選択に戻す */
   ui.selCategory = null; ui.selPayment = null; ui.selStore = '';
+  endTemplateEdit();
   renderAll();
 }
 /* テンプレ：記録タブの一覧（タップで即登録） */
@@ -1375,20 +1437,29 @@ function renderTemplates() {
     });
   });
 }
-/* フォームの内容をテンプレとして保存する */
+/* フォームの内容をテンプレとして保存する（編集中は上書き） */
 function onTplSave() {
   var amount = Math.round(Number($('fAmount').value) || 0);
   if (!(amount > 0)) { alert('金額を入力してからテンプレに保存してね'); return; }
   var sp = spaceData(ui.space);
   var names = paymentNames(ui.space);
-  var t = addTemplate(ui.space, {
+  var values = {
     amount: amount,
     category: ui.selCategory || sp.categories[0] || 'その他',
     payment: ui.selPayment || names[0] || '現金',
     store: ui.selStore || '',
     item: String($('fItem').value || '').trim(),
     memo: String($('fMemo').value || '').trim()
-  });
+  };
+  if (ui.editingTemplateId) {
+    var u = updateTemplate(ui.space, ui.editingTemplateId, values);
+    if (!u) { alert('同じテンプレがもうあるよ'); return; }
+    alert('テンプレを直しました');
+    cancelEdit();
+    renderAll();
+    return;
+  }
+  var t = addTemplate(ui.space, values);
   if (!t) { alert('同じテンプレがもうあるよ'); return; }
   alert('テンプレに保存しました');
   renderAll();
@@ -1514,7 +1585,7 @@ window.WalletCore = {
   totalsInPeriod: totalsInPeriod, breakdownOf: breakdownOf, breakdownRecords: breakdownRecords, graphDataOf: graphDataOf,
   dailyTotalsOf: dailyTotalsOf, recordsOn: recordsOn, calendarCells: calendarCells,
   addRecord: addRecord, updateRecord: updateRecord, deleteRecord: deleteRecord,
-  addTemplate: addTemplate, deleteTemplate: deleteTemplate, registerFromTemplate: registerFromTemplate, templateLabel: templateLabel,
+  addTemplate: addTemplate, updateTemplate: updateTemplate, deleteTemplate: deleteTemplate, registerFromTemplate: registerFromTemplate, templateLabel: templateLabel,
   moveItem: moveItem, dragTargetIndex: dragTargetIndex, insertIndexFor: insertIndexFor,
   addStore: addStore, renameStore: renameStore, deleteStore: deleteStore, importStores: importStores,
   storeUsage: storeUsage, sortedStores: sortedStores, recentStores: recentStores, adjustBalance: adjustBalance,
